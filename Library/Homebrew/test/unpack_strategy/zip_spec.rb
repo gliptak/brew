@@ -12,6 +12,47 @@ RSpec.describe UnpackStrategy::Zip do
 
   context "when unzip is available", :needs_unzip do
     include_examples "#extract", children: ["MyFancyApp"]
+
+    it "sets UTC for extraction without changing the process timezone" do
+      ENV["TZ"] = "America/Los_Angeles"
+      strategy = described_class.new(path)
+      timezones = []
+      allow(Sandbox).to receive(:isolate_operation?).and_return(false)
+      allow(strategy).to receive(:system_command!).and_wrap_original do |method, *args, **kwargs|
+        timezones << [ENV.fetch("TZ", nil), kwargs.fetch(:env, {})["TZ"]]
+        method.call(*args, **kwargs)
+      end
+
+      strategy.extract(to: mktmpdir)
+
+      expect(timezones).to include(["America/Los_Angeles", "UTC"])
+    end
+  end
+
+  it "sets UTC for ditto without changing the process timezone", :needs_macos do
+    ENV["TZ"] = "America/Los_Angeles"
+    strategy = described_class.new(path, merge_xattrs: true)
+    allow(Sandbox).to receive(:isolate_operation?).and_return(false)
+    allow(strategy.path).to receive(:zipinfo).and_return(["__MACOSX/"])
+    timezones = []
+    allow(strategy).to receive(:system_command!) do |command, **kwargs|
+      timezones << [command, ENV.fetch("TZ", nil), kwargs.fetch(:env).fetch("TZ")]
+    end
+
+    strategy.extract(to: mktmpdir)
+
+    expect(timezones).to eq([["ditto", "America/Los_Angeles", "UTC"]])
+  end
+
+  it "sets UTC for ditto when unzip cannot read the archive", :needs_macos do
+    strategy = described_class.new(path)
+    allow(Sandbox).to receive(:isolate_operation?).and_return(false)
+    message = "End-of-central-directory signature not found."
+    error = ErrorDuringExecution.new(["unzip"], status: 1, output: [[:stderr, message]])
+    allow(strategy).to receive(:system_command!).with("unzip", any_args).and_raise(error)
+    expect(strategy).to receive(:system_command!).with("ditto", hash_including(env: { "TZ" => "UTC" }))
+
+    strategy.extract(to: mktmpdir)
   end
 
   context "when ZIP tools are available", :needs_unzip do
