@@ -9,137 +9,68 @@ on:
 permissions:
   contents: read
 
-env:
-  HOMEBREW_DEVELOPER: 1
-  HOMEBREW_NO_AUTO_UPDATE: 1
-  HOMEBREW_NO_ENV_HINTS: 1
-  HOMEBREW_NO_INSTALL_CLEANUP: 1
-
-defaults:
-  run:
-    shell: bash -xeuo pipefail {0}
-
 concurrency:
   group: benchmark-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  benchmark:
-    name: Benchmark (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-26.04, macos-26]
-    steps:
-      - name: Set up Homebrew
-        id: homebrew
-        uses: Homebrew/actions/setup-homebrew@b5774e604ae5b43db5b6eb59a831cb604f1ce660 # 2026.12.07.1
-        with:
-          core: false
-          cask: false
+  ubuntu:
+    uses: ./.github/workflows/benchmark-run.yml
+    with:
+      runner: ubuntu-26.04
 
-      - name: Prepare benchmark
-        env:
-          REPOSITORY: ${{ steps.homebrew.outputs.repository-path }}
-          PYTHONDONTWRITEBYTECODE: 1
-        run: |
-          python3 -m unittest discover -s "$REPOSITORY/.github/scripts" -p benchmark_report_test.py
-          mkdir -p "$RUNNER_TEMP/benchmark-results"
-          cp "$REPOSITORY/.github/benchmark-formulae.txt" "$RUNNER_TEMP/benchmark-formulae.txt"
-          cp "$REPOSITORY/.github/scripts/benchmark_report.py" "$RUNNER_TEMP/benchmark_report.py"
-          formulae=()
-          while IFS= read -r formula; do formulae+=("$formula"); done < "$RUNNER_TEMP/benchmark-formulae.txt"
-          "$REPOSITORY/bin/brew" install --formula hyperfine
-          "$REPOSITORY/bin/brew" info --json=v2 --formula "${formulae[@]}" > "$RUNNER_TEMP/benchmark-results/formulae.json"
-          uname -a > "$RUNNER_TEMP/benchmark-results/runner.txt"
-          "$REPOSITORY/bin/brew" config >> "$RUNNER_TEMP/benchmark-results/runner.txt"
-          printf 'ImageOS=%s\nImageVersion=%s\nSHA=%s\n' \
-            "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$GITHUB_SHA" >> "$RUNNER_TEMP/benchmark-results/runner.txt"
+  macos:
+    uses: ./.github/workflows/benchmark-run.yml
+    with:
+      runner: macos-26
 
-      - name: Compare base and pull request
-        if: github.event_name == 'pull_request'
-        env:
-          REPOSITORY: ${{ steps.homebrew.outputs.repository-path }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.sha }}
-          RUNNER_NAME: ${{ matrix.runner }}
-        run: |
-          formulae=()
-          while IFS= read -r formula; do formulae+=("$formula"); done < "$RUNNER_TEMP/benchmark-formulae.txt"
-          printf 'Base=%s\nMerge=%s\n' "$BASE_SHA" "$HEAD_SHA" >> "$RUNNER_TEMP/benchmark-results/runner.txt"
-          git -C "$REPOSITORY" fetch origin "$BASE_SHA"
-          for pair in 1 2 3; do
-            revisions=(base head)
-            if [[ "$pair" == 2 ]]; then
-              revisions=(head base)
-            fi
-            for revision in "${revisions[@]}"; do
-              sha="$BASE_SHA"
-              if [[ "$revision" == head ]]; then
-                sha="$HEAD_SHA"
-              fi
-              git -C "$REPOSITORY" checkout --detach "$sha"
-              directory="$RUNNER_TEMP/benchmark-results/$pair/$revision"
-              mkdir -p "$directory"
-              (cd "$directory" && "$REPOSITORY/bin/brew" benchmark --runs=1 "${formulae[@]}")
-            done
-          done
-          python3 "$RUNNER_TEMP/benchmark_report.py" "$RUNNER_TEMP/benchmark-results" "$RUNNER_NAME" \
-            | tee "$RUNNER_TEMP/benchmark-results/report.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Run baseline
-        if: github.event_name != 'pull_request'
-        env:
-          REPOSITORY: ${{ steps.homebrew.outputs.repository-path }}
-        run: |
-          formulae=()
-          while IFS= read -r formula; do formulae+=("$formula"); done < "$RUNNER_TEMP/benchmark-formulae.txt"
-          cd "$RUNNER_TEMP/benchmark-results"
-          "$REPOSITORY/bin/brew" benchmark --runs=3 "${formulae[@]}"
-
-      - name: Upload benchmark results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: benchmark-${{ matrix.runner }}
-          path: ${{ runner.temp }}/benchmark-results
-          if-no-files-found: warn
-          retention-days: 30
-
-  comment:
+  comment-ubuntu:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    needs: benchmark
+    needs: ubuntu
     runs-on: ubuntu-26.04
     permissions:
       actions: read
       pull-requests: write
-    steps:
+    env:
+      BENCHMARK_PLATFORM: ubuntu-26.04
+    steps: &comment-steps
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: benchmark-*
+          name: benchmark-${{ env.BENCHMARK_PLATFORM }}
           path: benchmark-results
 
       - name: Comment on pull request
+        shell: bash -xeuo pipefail {0}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          marker="<!-- brew-benchmark-results-$BENCHMARK_PLATFORM -->"
           {
-            echo "<!-- brew-benchmark-results -->"
+            echo "$marker"
             echo "## Benchmark comparison"
             echo
             echo "Measurements include runner and network noise. [Workflow run]($RUN_URL)."
             echo
-            cat benchmark-results/benchmark-*/report.md
+            cat benchmark-results/report.md
           } > "$RUNNER_TEMP/comment.md"
           comment_id="$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- brew-benchmark-results -->"))) | .id' | tail -n 1)"
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$marker\"))) | .id" | tail -n 1)"
           if [[ -n "$comment_id" ]]; then
             gh api --method PATCH "repos/$GH_REPO/issues/comments/$comment_id" -F "body=@$RUNNER_TEMP/comment.md"
           else
             gh api --method POST "repos/$GH_REPO/issues/$PR_NUMBER/comments" -F "body=@$RUNNER_TEMP/comment.md"
           fi
+
+  comment-macos:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: macos
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      pull-requests: write
+    env:
+      BENCHMARK_PLATFORM: macos-26
+    steps: *comment-steps
