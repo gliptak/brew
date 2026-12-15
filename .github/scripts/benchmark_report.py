@@ -44,6 +44,40 @@ def render(directory, platform):
             pair.append(samples)
         pairs.append(pair)
 
+    rows = []
+    chart = []
+    for key in pairs[0][0]:
+        for metric in pairs[0][0][key]:
+            base = [pair[0][key][metric] for pair in pairs]
+            head = [pair[1][key][metric] for pair in pairs]
+            if not any(base + head) and metric != "wall":
+                continue
+            operation, workload, batch = key
+            label = f"{operation} {workload.replace('_', ' ')} ({batch})"
+            if any(value == 0 for value in base):
+                change = "N/A (zero base)"
+                if metric == "wall":
+                    chart.append((label, None))
+            else:
+                changes = [(after / before - 1) * 100 for before, after in zip(base, head)]
+                median = statistics.median(changes)
+                change = f"{median:+.1f}% ({min(changes):+.1f}% to {max(changes):+.1f}%)"
+                if metric == "wall":
+                    chart.append((label, median))
+            rows.append(
+                f"| {label} / {metric} | {change} | "
+                f"{statistics.median(base) * 1000:.1f} | {statistics.median(head) * 1000:.1f} |"
+            )
+
+    label_width = max(len(label) for label, _ in chart) if chart else 0
+    bars = []
+    for label, median in chart:
+        width = min(round(abs(median) / 5), 10) if median is not None else 0
+        left = "-" * width if median is not None and median < 0 else ""
+        right = "+" * width if median is not None and median > 0 else ""
+        value = f"{median:+.1f}%" if median is not None else "N/A (zero base)"
+        bars.append(f"{label:<{label_width}} {left:>10}|{right:<10} {value}")
+
     lines = [
         f"### {platform}",
         "",
@@ -51,25 +85,17 @@ def render(directory, platform):
         "Changes are the median and range of paired percentages. "
         "This is advisory; the range is not a confidence interval.",
         "",
-        "| Workload | Metric | Base ms | PR ms | Paired change (range) |",
-        "| --- | --- | ---: | ---: | ---: |",
+        "**Wall-time changes** (each mark is approximately 5 percentage points; "
+        "bars are capped at 50%. Negative is faster, positive is slower.)",
+        "",
+        "```text",
+        *bars,
+        "```",
+        "",
+        "| Workload / metric | Paired change (range) | Base ms | PR ms |",
+        "| --- | ---: | ---: | ---: |",
+        *rows,
     ]
-    for key in pairs[0][0]:
-        for metric in pairs[0][0][key]:
-            base = [pair[0][key][metric] for pair in pairs]
-            head = [pair[1][key][metric] for pair in pairs]
-            if not any(base + head) and metric != "wall":
-                continue
-            if any(value == 0 for value in base):
-                change = "N/A (zero base)"
-            else:
-                changes = [(after / before - 1) * 100 for before, after in zip(base, head)]
-                change = f"{statistics.median(changes):+.1f}% ({min(changes):+.1f}% to {max(changes):+.1f}%)"
-            operation, workload, batch = key
-            lines.append(
-                f"| {operation} {workload.replace('_', ' ')} ({batch}) | {metric} | "
-                f"{statistics.median(base) * 1000:.1f} | {statistics.median(head) * 1000:.1f} | {change} |"
-            )
     return "\n".join(lines) + "\n"
 
 

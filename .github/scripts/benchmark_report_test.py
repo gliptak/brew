@@ -32,8 +32,18 @@ class BenchmarkReportTest(unittest.TestCase):
 
     def test_paired_median_range_and_zero_base(self):
         report = render(self.directory, "test runner")
-        self.assertIn("| install fully warm (1) | wall | 1000.0 | 1300.0 | +10.0% (-10.0% to +30.0%) |", report)
-        self.assertIn("| startup | 0.0 | 1.0 | N/A (zero base) |", report)
+        self.assertIn("| install fully warm (1) / wall | +10.0% (-10.0% to +30.0%) | 1000.0 | 1300.0 |", report)
+        self.assertIn("| install fully warm (1) / startup | N/A (zero base) | 0.0 | 1.0 |", report)
+        self.assertIn("install fully warm (1)           |++         +10.0%", report)
+
+    def test_negative_changes_are_shown_to_the_left(self):
+        for pair in range(1, 4):
+            path = self.directory / str(pair) / "head/benchmark/results.json"
+            sample = json.loads(path.read_text())
+            sample["samples"][0]["wall_time_seconds"] = 0.5
+            path.write_text(json.dumps(sample))
+        report = render(self.directory, "test runner")
+        self.assertIn("install fully warm (1) ----------|           -50.0%", report)
 
     def test_mismatched_formulae_are_rejected(self):
         path = self.directory / "3/head/benchmark/results.json"
