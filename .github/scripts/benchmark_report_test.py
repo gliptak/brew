@@ -45,6 +45,15 @@ class BenchmarkReportTest(unittest.TestCase):
         report = render(self.directory, "test runner")
         self.assertIn("install fully warm (1) ----------|           -50.0%", report)
 
+    def test_details_table_is_collapsed_below_chart(self):
+        report = render(self.directory, "test runner")
+        self.assertIn(
+            "```\n\n<details>\n<summary>Phase and wall-time comparison</summary>\n\n"
+            "| Workload / metric | Paired change (range) | Base ms | PR ms |",
+            report,
+        )
+        self.assertTrue(report.endswith("\n\n</details>\n"))
+
     def test_mismatched_formulae_are_rejected(self):
         path = self.directory / "3/head/benchmark/results.json"
         report = json.loads(path.read_text())

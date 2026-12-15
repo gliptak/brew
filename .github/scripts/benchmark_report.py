@@ -92,9 +92,14 @@ def render(directory, platform):
         *bars,
         "```",
         "",
+        "<details>",
+        "<summary>Phase and wall-time comparison</summary>",
+        "",
         "| Workload / metric | Paired change (range) | Base ms | PR ms |",
         "| --- | ---: | ---: | ---: |",
         *rows,
+        "",
+        "</details>",
     ]
     return "\n".join(lines) + "\n"
 
